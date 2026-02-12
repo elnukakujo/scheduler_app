@@ -1,12 +1,18 @@
 [project]
 name = "scheduler-app"
 version = "0.1.0"
-description = "Add your description here"
+description = "An interactive CLI task scheduler built with questionary and rich"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "flask>=3.1.2",
     "questionary>=2.1.1",
     "rich>=14.3.2",
     "sqlalchemy>=2.0.46",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project.scripts]
+scheduler = "scheduler_app.cli:run_app"

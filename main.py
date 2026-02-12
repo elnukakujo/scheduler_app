@@ -1,5 +1,8 @@
+from scheduler_app.cli import run_app
+
+
 def main():
-    print("Hello from scheduler-app!")
+    run_app()
 
 
 if __name__ == "__main__":
