@@ -3,8 +3,6 @@
 import questionary
 from questionary import Style
 
-from ..schemas.task_schema import TaskCreateSchema, TaskUpdateSchema
-from ..schemas.tag_schema import TagCreateSchema
 from ..services.task_service import TaskService
 from ..services.tag_service import TagService
 from ..utils.display import (
@@ -15,7 +13,15 @@ from ..utils.display import (
     print_warning,
     print_header,
 )
-from ..utils.helpers import parse_date, parse_time, validate_hex_color, WEEKDAY_FULL
+from ..utils.helpers import (
+    WEEKDAY_FULL,
+    apply_task_defaults,
+    parse_date,
+    parse_time,
+    task_to_payload,
+    validate_hex_color,
+    validate_task_payload,
+)
 
 # Questionary styling
 prompt_style = Style([
@@ -199,28 +205,28 @@ def _create_single_task(
             if parent_task:
                 parent_id = parent_task.id
 
-    schema = TaskCreateSchema(
-        title=title,
-        description=description if description else None,
-        priority=priority,
-        start_time=start_time,
-        end_time=end_time,
-        start_date=start_date,
-        end_date=end_date,
-        recurrence_frequency=recurrence_frequency,
-        recurrence_interval=recurrence_interval,
-        recurrence_days=recurrence_days,
-        parent_id=parent_id,
-        tag_ids=tag_ids,
-    )
+    payload = {
+        "title": title,
+        "description": description if description else None,
+        "priority": priority,
+        "start_time": start_time,
+        "end_time": end_time,
+        "start_date": start_date,
+        "end_date": end_date,
+        "recurrence_frequency": recurrence_frequency,
+        "recurrence_interval": recurrence_interval,
+        "recurrence_days": recurrence_days,
+        "parent_id": parent_id,
+        "tag_ids": tag_ids,
+    }
 
-    errors = schema.validate()
+    errors = validate_task_payload(apply_task_defaults(payload))
     if errors:
         for e in errors:
             print_error(e)
         return None
 
-    task = service.create_task(schema)
+    task = service.create_task(payload)
     if task:
         print_success(f"Task created: {task.title} ({task.id})")
         return task
@@ -309,34 +315,46 @@ def _edit_task(service: TaskService) -> None:
             default_days=task.recurrence_days_list if hasattr(task, "recurrence_days_list") else None,
         )
 
-    # Handle tag changes separately (not part of TaskUpdateSchema)
+    # Handle tag changes separately (not part of task field updates)
     new_tag_ids = None
     if "Tags" in fields:
         new_tag_ids = _prompt_tags(
             current_tags=[tt for tt in (task.tags or []) if tt.tag],
         )
 
-    schema = TaskUpdateSchema(
-        title=title,
-        description=description,
-        status=status,
-        priority=priority,
-        start_time=start_time,
-        end_time=end_time,
-        start_date=start_date,
-        end_date=end_date,
-        recurrence_frequency=recurrence_frequency,
-        recurrence_interval=recurrence_interval,
-        recurrence_days=recurrence_days,
-    )
+    updates = {}
+    if title is not None:
+        updates["title"] = title
+    if description is not None:
+        updates["description"] = description
+    if status is not None:
+        updates["status"] = status
+    if priority is not None:
+        updates["priority"] = priority
+    if start_time is not None:
+        updates["start_time"] = start_time
+    if end_time is not None:
+        updates["end_time"] = end_time
+    if start_date is not None:
+        updates["start_date"] = start_date
+    if end_date is not None:
+        updates["end_date"] = end_date
+    if recurrence_frequency is not None:
+        updates["recurrence_frequency"] = recurrence_frequency
+    if recurrence_interval is not None:
+        updates["recurrence_interval"] = recurrence_interval
+    if recurrence_days is not None:
+        updates["recurrence_days"] = recurrence_days
 
-    errors = schema.validate()
+    merged = task_to_payload(task)
+    merged.update(updates)
+    errors = validate_task_payload(merged)
     if errors:
         for e in errors:
             print_error(e)
         return
 
-    updated = service.update_task(task.id, schema)
+    updated = service.update_task(task.id, updates)
     if updated:
         # Apply tag changes if selected
         if new_tag_ids is not None:
@@ -530,7 +548,7 @@ def _prompt_tags(current_tags=None) -> list[str]:
             if not color:
                 color = "#6B7280"
 
-            new_tag = tag_service.create_tag(TagCreateSchema(name=name, color=color))
+            new_tag = tag_service.create_tag({"name": name, "color": color})
             if new_tag:
                 print_success(f"Tag created: {new_tag.name} ({new_tag.id})")
                 tag_ids.append(new_tag.id)

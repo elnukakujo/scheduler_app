@@ -3,9 +3,11 @@
 import logging
 from typing import Optional
 
+from pydantic import ValidationError
+
 from ..core.database import db_manager
 from ..models.tag import Tag
-from ..schemas.tag_schema import TagCreateSchema, TagUpdateSchema
+from ..schemas.tag import TagSchema
 
 logger = logging.getLogger(__name__)
 
@@ -16,11 +18,12 @@ class TagService:
     def __init__(self):
         self.db = db_manager
 
-    def create_tag(self, schema: TagCreateSchema) -> Optional[Tag]:
+    def create_tag(self, payload: dict) -> Optional[Tag]:
         """Create a new tag."""
-        errors = schema.validate()
-        if errors:
-            logger.warning(f"Validation errors: {errors}")
+        try:
+            schema = TagSchema.model_validate(payload)
+        except ValidationError as exc:
+            logger.warning(f"Validation errors: {exc}")
             return None
 
         # Check for duplicate name
@@ -51,18 +54,25 @@ class TagService:
         tags.sort(key=lambda t: t.name.lower())
         return tags
 
-    def update_tag(self, tag_id: str, schema: TagUpdateSchema) -> Optional[Tag]:
+    def update_tag(self, tag_id: str, updates: dict) -> Optional[Tag]:
         """Update an existing tag."""
-        errors = schema.validate()
-        if errors:
-            logger.warning(f"Validation errors: {errors}")
-            return None
-
         tag = self.get_tag(tag_id)
         if not tag:
             return None
 
-        if schema.name is not None:
+        merged = {
+            "name": tag.name,
+            "color": tag.color,
+        }
+        merged.update({k: v for k, v in updates.items() if v is not None})
+
+        try:
+            schema = TagSchema.model_validate(merged)
+        except ValidationError as exc:
+            logger.warning(f"Validation errors: {exc}")
+            return None
+
+        if "name" in updates:
             # Check for duplicate name (excluding self)
             existing = self.db.find_by_attr(Tag, {"name": schema.name.strip()})
             if existing and existing.id != tag_id:
@@ -70,7 +80,7 @@ class TagService:
                 return None
             tag.name = schema.name.strip()
 
-        if schema.color is not None:
+        if "color" in updates:
             tag.color = schema.color
 
         return self.db.modify(tag)

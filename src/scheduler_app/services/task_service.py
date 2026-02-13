@@ -8,7 +8,12 @@ from ..core.database import db_manager
 from ..models.task import Task, TaskStatus, PriorityLevel, RecurrenceFrequency
 from ..models.event import Event, EventStatus
 from ..models.associations.tasks_tags import TaskTag
-from ..schemas.task_schema import TaskCreateSchema, TaskUpdateSchema
+from ..utils.helpers import (
+    apply_task_defaults,
+    normalize_recurrence_days,
+    task_to_payload,
+    validate_task_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,34 +25,42 @@ class TaskService:
         self.db = db_manager
 
     # ── Create ─────────────────────────────────────────────────────────
-    def create_task(self, schema: TaskCreateSchema) -> Optional[Task]:
-        """Create a new task from a validated schema."""
-        errors = schema.validate()
+    def create_task(self, payload: dict) -> Optional[Task]:
+        """Create a new task from a validated payload."""
+        data = apply_task_defaults(payload)
+        errors = validate_task_payload(data)
         if errors:
             logger.warning(f"Validation errors: {errors}")
             return None
 
         new_id = self.db.generate_new_id(Task)
 
-        # Build recurrence_days string from list
-        rec_days_str = None
-        if schema.recurrence_days:
-            rec_days_str = ",".join(str(d) for d in sorted(schema.recurrence_days))
+        rec_days_str = normalize_recurrence_days(data.get("recurrence_days"))
+
+        status_value = data.get("status", "todo")
+        priority_value = data.get("priority", "medium")
+        frequency_value = data.get("recurrence_frequency", "none")
+
+        completed_at = data.get("completed_at")
+        if status_value == "completed" and completed_at is None:
+            completed_at = datetime.now()
 
         task = Task(
             id=new_id,
-            title=schema.title.strip(),
-            description=schema.description.strip() if schema.description else None,
-            priority=PriorityLevel(schema.priority),
-            start_time=schema.start_time,
-            end_time=schema.end_time,
-            start_date=schema.start_date,
-            end_date=schema.end_date,
-            recurrence_frequency=RecurrenceFrequency(schema.recurrence_frequency),
-            recurrence_interval=schema.recurrence_interval,
+            title=data["title"].strip(),
+            description=data.get("description").strip() if data.get("description") else None,
+            status=TaskStatus(status_value),
+            priority=PriorityLevel(priority_value),
+            start_time=data.get("start_time"),
+            end_time=data.get("end_time"),
+            start_date=data.get("start_date"),
+            end_date=data.get("end_date"),
+            recurrence_frequency=RecurrenceFrequency(frequency_value),
+            recurrence_interval=data.get("recurrence_interval") or 1,
             recurrence_days=rec_days_str,
-            parent_id=schema.parent_id,
-            created_at=datetime.now(),
+            parent_id=data.get("parent_id"),
+            created_at=data.get("created_at") or datetime.now(),
+            completed_at=completed_at,
         )
 
         task = self.db.insert(task)
@@ -55,19 +68,19 @@ class TaskService:
             return None
 
         # Attach tags if provided
-        if schema.tag_ids:
-            self._set_task_tags(task.id, schema.tag_ids)
+        if data.get("tag_ids"):
+            self._set_task_tags(task.id, data["tag_ids"])
 
         # Auto-generate events only for leaf tasks (no subtasks)
         # Parent/abstract tasks don't get events
-        if not schema.parent_id:
+        if not data.get("parent_id"):
             # This is a top-level task — if it later gets subtasks, events will be cleared
             self.generate_events(task.id, task.start_date, task.end_date)
         else:
             # This is a subtask — generate events for it
             self.generate_events(task.id, task.start_date, task.end_date)
             # Clear events from the parent since it's now abstract
-            self._clear_all_events(schema.parent_id)
+            self._clear_all_events(data.get("parent_id"))
 
         task = self.get_task(task.id)
         return task
@@ -110,55 +123,60 @@ class TaskService:
         return tasks
 
     # ── Update ─────────────────────────────────────────────────────────
-    def update_task(self, task_id: str, schema: TaskUpdateSchema) -> Optional[Task]:
+    def update_task(self, task_id: str, updates: dict) -> Optional[Task]:
         """Update an existing task."""
-        errors = schema.validate()
-        if errors:
-            logger.warning(f"Validation errors: {errors}")
-            return None
-
         task = self.get_task(task_id)
         if not task:
             return None
 
-        if schema.title is not None:
-            task.title = schema.title.strip()
-        if schema.description is not None:
-            task.description = schema.description.strip() if schema.description else None
-        if schema.status is not None:
-            task.status = TaskStatus(schema.status)
-            if schema.status == "completed":
+        merged = task_to_payload(task)
+        merged.update({k: v for k, v in updates.items() if v is not None})
+
+        errors = validate_task_payload(merged)
+        if errors:
+            logger.warning(f"Validation errors: {errors}")
+            return None
+
+        status_value = merged.get("status")
+
+        if "title" in updates:
+            task.title = updates["title"].strip()
+        if "description" in updates:
+            task.description = updates["description"].strip() if updates["description"] else None
+        if "status" in updates:
+            task.status = TaskStatus(status_value)
+            if status_value == "completed":
                 task.completed_at = datetime.now()
             elif task.completed_at:
                 task.completed_at = None
-        if schema.priority is not None:
-            task.priority = PriorityLevel(schema.priority)
-        if schema.start_time is not None:
-            task.start_time = schema.start_time
-        if schema.end_time is not None:
-            task.end_time = schema.end_time
-        if schema.start_date is not None:
-            task.start_date = schema.start_date
-        if schema.end_date is not None:
-            task.end_date = schema.end_date
-        if schema.recurrence_frequency is not None:
-            task.recurrence_frequency = RecurrenceFrequency(schema.recurrence_frequency)
-        if schema.recurrence_interval is not None:
-            task.recurrence_interval = schema.recurrence_interval
-        if schema.recurrence_days is not None:
-            task.recurrence_days = ",".join(str(d) for d in sorted(schema.recurrence_days)) if schema.recurrence_days else None
-        if schema.parent_id is not None:
-            task.parent_id = schema.parent_id if schema.parent_id else None
+        if "priority" in updates:
+            task.priority = PriorityLevel(merged.get("priority"))
+        if "start_time" in updates:
+            task.start_time = updates["start_time"]
+        if "end_time" in updates:
+            task.end_time = updates["end_time"]
+        if "start_date" in updates:
+            task.start_date = updates["start_date"]
+        if "end_date" in updates:
+            task.end_date = updates["end_date"]
+        if "recurrence_frequency" in updates:
+            task.recurrence_frequency = RecurrenceFrequency(merged.get("recurrence_frequency"))
+        if "recurrence_interval" in updates:
+            task.recurrence_interval = updates["recurrence_interval"]
+        if "recurrence_days" in updates:
+            task.recurrence_days = normalize_recurrence_days(updates.get("recurrence_days"))
+        if "parent_id" in updates:
+            task.parent_id = updates["parent_id"] if updates["parent_id"] else None
 
         # Check if schedule-related fields changed
         schedule_changed = any([
-            schema.start_time is not None,
-            schema.end_time is not None,
-            schema.start_date is not None,
-            schema.end_date is not None,
-            schema.recurrence_frequency is not None,
-            schema.recurrence_interval is not None,
-            schema.recurrence_days is not None,
+            "start_time" in updates,
+            "end_time" in updates,
+            "start_date" in updates,
+            "end_date" in updates,
+            "recurrence_frequency" in updates,
+            "recurrence_interval" in updates,
+            "recurrence_days" in updates,
         ])
 
         result = self.db.modify(task)
@@ -175,7 +193,7 @@ class TaskService:
 
     def complete_task(self, task_id: str) -> Optional[Task]:
         """Mark a task as completed."""
-        return self.update_task(task_id, TaskUpdateSchema(status="completed"))
+        return self.update_task(task_id, {"status": "completed"})
 
     # ── Delete ─────────────────────────────────────────────────────────
     def delete_task(self, task_id: str) -> bool:

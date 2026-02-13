@@ -6,7 +6,9 @@ from typing import Optional
 
 from ..core.database import db_manager
 from ..models.event import Event, EventStatus
-from ..schemas.event_schema import EventUpdateSchema
+from pydantic import ValidationError
+
+from ..schemas.event import EventSchema
 
 logger = logging.getLogger(__name__)
 
@@ -44,33 +46,42 @@ class EventService:
         end = start + timedelta(days=6)
         return self.get_events_for_range(start, end)
 
-    def update_event_status(self, event_id: str, schema: EventUpdateSchema) -> Optional[Event]:
+    def update_event_status(self, event_id: str, status: str) -> Optional[Event]:
         """Update an event's status."""
-        errors = schema.validate()
-        if errors:
-            logger.warning(f"Validation errors: {errors}")
-            return None
-
         event = self.get_event(event_id)
         if not event:
             return None
 
-        if schema.status is not None:
-            event.status = EventStatus(schema.status)
-            if schema.status == "completed":
-                event.completed_at = datetime.now()
-            elif event.completed_at:
-                event.completed_at = None
+        payload = {
+            "event_date": event.event_date,
+            "start_time": event.start_time,
+            "end_time": event.end_time,
+            "status": status,
+            "completed_at": event.completed_at,
+            "task_id": event.task_id,
+        }
+
+        try:
+            EventSchema.model_validate(payload)
+        except ValidationError as exc:
+            logger.warning(f"Validation errors: {exc}")
+            return None
+
+        event.status = EventStatus(status)
+        if status == "completed":
+            event.completed_at = datetime.now()
+        elif event.completed_at:
+            event.completed_at = None
 
         return self.db.modify(event)
 
     def complete_event(self, event_id: str) -> Optional[Event]:
         """Mark an event as completed."""
-        return self.update_event_status(event_id, EventUpdateSchema(status="completed"))
+        return self.update_event_status(event_id, "completed")
 
     def cancel_event(self, event_id: str) -> Optional[Event]:
         """Cancel an event."""
-        return self.update_event_status(event_id, EventUpdateSchema(status="cancelled"))
+        return self.update_event_status(event_id, "cancelled")
 
     def delete_event(self, event_id: str) -> bool:
         """Delete a single event."""

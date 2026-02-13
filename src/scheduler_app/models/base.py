@@ -2,7 +2,6 @@ from sqlalchemy import Column, String
 
 from ..core import Base
 
-
 class BaseModel(Base):
     __abstract__ = True
 

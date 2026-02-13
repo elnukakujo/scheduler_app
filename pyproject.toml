@@ -5,6 +5,7 @@ description = "An interactive CLI task scheduler built with questionary and rich
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "pydantic>=2.12.5",
     "questionary>=2.1.1",
     "rich>=14.3.2",
     "sqlalchemy>=2.0.46",

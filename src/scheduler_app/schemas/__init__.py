@@ -1,11 +1,9 @@
-from .task_schema import TaskCreateSchema, TaskUpdateSchema
-from .tag_schema import TagCreateSchema, TagUpdateSchema
-from .event_schema import EventUpdateSchema
+from .task import TaskSchema
+from .tag import TagSchema
+from .event import EventSchema
 
 __all__ = [
-    "TaskCreateSchema",
-    "TaskUpdateSchema",
-    "TagCreateSchema",
-    "TagUpdateSchema",
-    "EventUpdateSchema",
+    "TaskSchema",
+    "TagSchema",
+    "EventSchema",
 ]

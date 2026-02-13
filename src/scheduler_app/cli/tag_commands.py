@@ -2,8 +2,6 @@
 
 import questionary
 from questionary import Style
-
-from ..schemas.tag_schema import TagCreateSchema, TagUpdateSchema
 from ..services.tag_service import TagService
 from ..utils.display import (
     display_tags_table,
@@ -81,8 +79,7 @@ def _create_tag(service: TagService) -> None:
     if color is None:
         return
 
-    schema = TagCreateSchema(name=name, color=color)
-    tag = service.create_tag(schema)
+    tag = service.create_tag({"name": name, "color": color})
     if tag:
         print_success(f"Tag created: {tag.name} ({tag.id})")
     else:
@@ -120,8 +117,13 @@ def _edit_tag(service: TagService) -> None:
             style=prompt_style,
         ).ask()
 
-    schema = TagUpdateSchema(name=name, color=color)
-    updated = service.update_tag(tag.id, schema)
+    updates = {}
+    if name is not None:
+        updates["name"] = name
+    if color is not None:
+        updates["color"] = color
+
+    updated = service.update_tag(tag.id, updates)
     if updated:
         print_success(f"Tag updated: {updated.name}")
     else:
