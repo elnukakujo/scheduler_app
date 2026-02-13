@@ -2,9 +2,11 @@
 
 import questionary
 from questionary import Style
+from pydantic import ValidationError
 
-from ..services.task_service import TaskService
-from ..services.tag_service import TagService
+from ..services.task import TaskService
+from ..services.tag import TagService
+from ..schemas import TaskSchema, TagSchema
 from ..utils.display import (
     display_tasks_table,
     display_task_detail,
@@ -15,12 +17,10 @@ from ..utils.display import (
 )
 from ..utils.helpers import (
     WEEKDAY_FULL,
-    apply_task_defaults,
     parse_date,
     parse_time,
     task_to_payload,
     validate_hex_color,
-    validate_task_payload,
 )
 
 # Questionary styling
@@ -43,45 +43,48 @@ def task_menu() -> None:
     task_service = TaskService()
 
     while True:
-        print_header("Task Management")
-        action = questionary.select(
-            "What would you like to do?",
-            choices=[
-                "📋  List tasks",
-                "🔍  View task details",
-                "➕  Create task",
-                "✏️   Edit task",
-                "✅  Complete task",
-                "🏷️   Manage task tags",
-                "️   Delete task",
-                "⬅️   Back to main menu",
-            ],
-            style=prompt_style,
-        ).ask()
+        try:
+            print_header("Task Management")
+            action = questionary.select(
+                "What would you like to do?",
+                choices=[
+                    "📋  List tasks",
+                    "🔍  View task details",
+                    "➕  Create task",
+                    "✏️   Edit task",
+                    "✅  Complete task",
+                    "🏷️   Manage task tags",
+                    "️   Delete task",
+                    "⬅️   Back to main menu",
+                ],
+                style=prompt_style,
+            ).ask()
 
-        if action is None or "Back" in action:
+            if action is None or "Back" in action:
+                break
+            elif "List" in action:
+                _list_tasks(task_service)
+            elif "View" in action:
+                _view_task(task_service)
+            elif "Create" in action:
+                _create_task(task_service)
+            elif "Edit" in action:
+                _edit_task(task_service)
+            elif "Complete" in action:
+                _complete_task(task_service)
+            elif "Manage task tags" in action:
+                _manage_task_tags(task_service)
+            elif "Delete" in action:
+                _delete_task(task_service)
+        except KeyboardInterrupt:
             break
-        elif "List" in action:
-            _list_tasks(task_service)
-        elif "View" in action:
-            _view_task(task_service)
-        elif "Create" in action:
-            _create_task(task_service)
-        elif "Edit" in action:
-            _edit_task(task_service)
-        elif "Complete" in action:
-            _complete_task(task_service)
-        elif "Manage task tags" in action:
-            _manage_task_tags(task_service)
-        elif "Delete" in action:
-            _delete_task(task_service)
 
 
 def _list_tasks(service: TaskService) -> None:
     """List tasks with optional filters."""
     filter_choice = questionary.select(
         "Filter tasks by:",
-        choices=["All", "Parent tasks only", "Status", "Priority"],
+        choices=["All", "Parent tasks only", "Status", "Priority", "Tag"],
         style=prompt_style,
     ).ask()
 
@@ -91,6 +94,7 @@ def _list_tasks(service: TaskService) -> None:
     status = None
     priority = None
     parent_only = False
+    tag_ids = None
 
     if filter_choice == "Parent tasks only":
         parent_only = True
@@ -110,8 +114,22 @@ def _list_tasks(service: TaskService) -> None:
         ).ask()
         if priority is None:
             return
+    elif filter_choice == "Tag":
+        tag_service = TagService()
+        all_tags = tag_service.list_tags()
+        if not all_tags:
+            print_warning("No tags exist yet.")
+            return
+        selected = questionary.checkbox(
+            "Select tags to filter by:",
+            choices=[f"{t.name} ({t.id})" for t in all_tags],
+            style=prompt_style,
+        ).ask()
+        if not selected:
+            return
+        tag_ids = [s.split("(")[-1].rstrip(")") for s in selected]
 
-    tasks = service.list_tasks(status=status, priority=priority, parent_only=parent_only)
+    tasks = service.list_tasks(status=status, priority=priority, parent_only=parent_only, tag_ids=tag_ids)
     display_tasks_table(tasks)
 
 
@@ -191,7 +209,7 @@ def _create_single_task(
         recurrence_frequency, recurrence_interval, recurrence_days = _prompt_recurrence()
 
     # ── Tags (select existing or create new) ────────────────────────
-    tag_ids = _prompt_tags()
+    tags = _prompt_tags()
 
     # ── Parent task (only for top-level tasks) ──────────────────────
     if parent_id is None:
@@ -205,28 +223,25 @@ def _create_single_task(
             if parent_task:
                 parent_id = parent_task.id
 
-    payload = {
-        "title": title,
-        "description": description if description else None,
-        "priority": priority,
-        "start_time": start_time,
-        "end_time": end_time,
-        "start_date": start_date,
-        "end_date": end_date,
-        "recurrence_frequency": recurrence_frequency,
-        "recurrence_interval": recurrence_interval,
-        "recurrence_days": recurrence_days,
-        "parent_id": parent_id,
-        "tag_ids": tag_ids,
-    }
-
-    errors = validate_task_payload(apply_task_defaults(payload))
-    if errors:
-        for e in errors:
-            print_error(e)
+    try:
+        schema = TaskSchema(
+            title=title,
+            description=description if description else None,
+            priority=priority,
+            start_time=start_time,
+            end_time=end_time,
+            start_date=start_date,
+            end_date=end_date,
+            recurrence_frequency=recurrence_frequency,
+            recurrence_interval=recurrence_interval,
+            parent_id=parent_id,
+            tags=tags if tags else None,
+        )
+    except (ValueError, ValidationError) as e:
+        print_error(str(e))
         return None
 
-    task = service.create_task(payload)
+    task = service.create_task(schema)
     if task:
         print_success(f"Task created: {task.title} ({task.id})")
         return task
@@ -236,129 +251,152 @@ def _create_single_task(
 
 
 def _edit_task(service: TaskService) -> None:
-    """Edit an existing task."""
+    """Edit an existing task using a select-based loop."""
     task = _select_task(service, "Select a task to edit:")
     if not task:
         return
 
     display_task_detail(task)
 
-    fields = questionary.checkbox(
-        "Which fields to edit?",
-        choices=[
-            "Title",
-            "Description",
-            "Status",
-            "Priority",
-            "Schedule (times)",
-            "Date range",
-            "Recurrence",
-            "Tags",
-        ],
-        style=prompt_style,
-    ).ask()
-    if not fields:
+    updates: dict = {}
+    new_tags = None
+
+    field_choices = [
+        "Title",
+        "Description",
+        "Status",
+        "Priority",
+        "Schedule (times)",
+        "Date range",
+        "Recurrence",
+        "Tags",
+        "✅ Save changes",
+        "❌ Cancel",
+    ]
+
+    while True:
+        field = questionary.select(
+            "Select a field to edit:",
+            choices=field_choices,
+            style=prompt_style,
+        ).ask()
+
+        if field is None or "Cancel" in field:
+            return
+
+        if "Save" in field:
+            break
+
+        if field == "Title":
+            val = questionary.text(
+                "New title:",
+                default=updates.get("title", task.title),
+                style=prompt_style,
+            ).ask()
+            if val is not None:
+                updates["title"] = val
+
+        elif field == "Description":
+            val = questionary.text(
+                "New description:",
+                default=updates.get("description", task.description or ""),
+                style=prompt_style,
+            ).ask()
+            if val is not None:
+                updates["description"] = val
+
+        elif field == "Status":
+            current = updates.get(
+                "status",
+                task.status.value if hasattr(task.status, "value") else str(task.status),
+            )
+            val = questionary.select(
+                "New status:",
+                choices=["todo", "in_progress", "completed"],
+                default=current,
+                style=prompt_style,
+            ).ask()
+            if val is not None:
+                updates["status"] = val
+
+        elif field == "Priority":
+            current = updates.get(
+                "priority",
+                task.priority.value if hasattr(task.priority, "value") else str(task.priority),
+            )
+            val = questionary.select(
+                "New priority:",
+                choices=["high", "medium", "low"],
+                default=current,
+                style=prompt_style,
+            ).ask()
+            if val is not None:
+                updates["priority"] = val
+
+        elif field == "Schedule (times)":
+            start_time, end_time = _prompt_times(
+                default_start=task.start_time,
+                default_end=task.end_time,
+            )
+            if start_time is not None:
+                updates["start_time"] = start_time
+            if end_time is not None:
+                updates["end_time"] = end_time
+
+        elif field == "Date range":
+            start_date, end_date = _prompt_dates(
+                default_start=task.start_date,
+                default_end=task.end_date,
+            )
+            if start_date is not None:
+                updates["start_date"] = start_date
+            if end_date is not None:
+                updates["end_date"] = end_date
+
+        elif field == "Recurrence":
+            freq, interval, days = _prompt_recurrence(
+                default_freq=task.recurrence_frequency.value if hasattr(task.recurrence_frequency, "value") else "none",
+                default_interval=task.recurrence_interval or 1,
+                default_days=task.recurrence_days_list if hasattr(task, "recurrence_days_list") else None,
+            )
+            if freq is not None:
+                updates["recurrence_frequency"] = freq
+            if interval is not None:
+                updates["recurrence_interval"] = interval
+            if days is not None:
+                updates["recurrence_days"] = days
+
+        elif field == "Tags":
+            new_tags = _prompt_tags(
+                current_tags=[tt for tt in (task.tags or []) if tt.tag],
+            )
+
+    if not updates and new_tags is None:
+        print_warning("No changes made.")
         return
-
-    title = description = status = priority = None
-    start_time = end_time = start_date = end_date = None
-    recurrence_frequency = recurrence_interval = recurrence_days = None
-
-    if "Title" in fields:
-        title = questionary.text(
-            "New title:",
-            default=task.title,
-            style=prompt_style,
-        ).ask()
-
-    if "Description" in fields:
-        description = questionary.text(
-            "New description:",
-            default=task.description or "",
-            style=prompt_style,
-        ).ask()
-
-    if "Status" in fields:
-        current = task.status.value if hasattr(task.status, "value") else str(task.status)
-        status = questionary.select(
-            "New status:",
-            choices=["todo", "in_progress", "completed"],
-            default=current,
-            style=prompt_style,
-        ).ask()
-
-    if "Priority" in fields:
-        current = task.priority.value if hasattr(task.priority, "value") else str(task.priority)
-        priority = questionary.select(
-            "New priority:",
-            choices=["high", "medium", "low"],
-            default=current,
-            style=prompt_style,
-        ).ask()
-
-    if "Schedule (times)" in fields:
-        start_time, end_time = _prompt_times(
-            default_start=task.start_time,
-            default_end=task.end_time,
-        )
-
-    if "Date range" in fields:
-        start_date, end_date = _prompt_dates(
-            default_start=task.start_date,
-            default_end=task.end_date,
-        )
-
-    if "Recurrence" in fields:
-        recurrence_frequency, recurrence_interval, recurrence_days = _prompt_recurrence(
-            default_freq=task.recurrence_frequency.value if hasattr(task.recurrence_frequency, "value") else "none",
-            default_interval=task.recurrence_interval or 1,
-            default_days=task.recurrence_days_list if hasattr(task, "recurrence_days_list") else None,
-        )
-
-    # Handle tag changes separately (not part of task field updates)
-    new_tag_ids = None
-    if "Tags" in fields:
-        new_tag_ids = _prompt_tags(
-            current_tags=[tt for tt in (task.tags or []) if tt.tag],
-        )
-
-    updates = {}
-    if title is not None:
-        updates["title"] = title
-    if description is not None:
-        updates["description"] = description
-    if status is not None:
-        updates["status"] = status
-    if priority is not None:
-        updates["priority"] = priority
-    if start_time is not None:
-        updates["start_time"] = start_time
-    if end_time is not None:
-        updates["end_time"] = end_time
-    if start_date is not None:
-        updates["start_date"] = start_date
-    if end_date is not None:
-        updates["end_date"] = end_date
-    if recurrence_frequency is not None:
-        updates["recurrence_frequency"] = recurrence_frequency
-    if recurrence_interval is not None:
-        updates["recurrence_interval"] = recurrence_interval
-    if recurrence_days is not None:
-        updates["recurrence_days"] = recurrence_days
 
     merged = task_to_payload(task)
     merged.update(updates)
-    errors = validate_task_payload(merged)
-    if errors:
-        for e in errors:
-            print_error(e)
+
+    if new_tags is not None:
+        merged["tags"] = new_tags
+
+    # Remove fields not in TaskSchema
+    schema_fields = {
+        "title", "description", "status", "priority", "start_date", "end_date",
+        "start_time", "end_time", "recurrence_frequency", "recurrence_interval",
+        "parent_id", "tags",
+    }
+    schema_data = {k: v for k, v in merged.items() if k in schema_fields}
+
+    try:
+        schema = TaskSchema(**schema_data)
+    except (ValueError, ValidationError) as e:
+        print_error(str(e))
         return
 
-    updated = service.update_task(task.id, updates)
+    updated = service.update_task(task.id, schema)
     if updated:
-        # Apply tag changes if selected
-        if new_tag_ids is not None:
-            service._set_task_tags(task.id, new_tag_ids)
         print_success(f"Task updated: {updated.title}")
     else:
         print_error("Failed to update task.")
@@ -423,16 +461,35 @@ def _manage_task_tags(service: TaskService) -> None:
             style=prompt_style,
         ).ask()
         if selected:
-            for s in selected:
-                tag_id = s.split("(")[-1].rstrip(")")
-                service.add_tag_to_task(task.id, tag_id)
-            print_success("Tags added.")
+            new_tag_ids = {s.split("(")[-1].rstrip(")") for s in selected}
+            all_task_tag_ids = current_tag_ids | new_tag_ids
+            tags = [TagSchema(name=t.name, color=t.color) for t in all_tags if t.id in all_task_tag_ids]
+
+            merged = task_to_payload(task)
+            schema_fields = {
+                "title", "description", "status", "priority", "start_date", "end_date",
+                "start_time", "end_time", "recurrence_frequency", "recurrence_interval",
+                "parent_id",
+            }
+            schema_data = {k: v for k, v in merged.items() if k in schema_fields}
+            schema_data["tags"] = tags
+
+            try:
+                schema = TaskSchema(**schema_data)
+                result = service.update_task(task.id, schema)
+                if result:
+                    print_success("Tags added.")
+                else:
+                    print_error("Failed to update task tags.")
+            except (ValueError, ValidationError) as e:
+                print_error(str(e))
 
     elif action == "Remove tag":
         if not task.tags:
             print_warning("No tags on this task.")
             return
 
+        current_tag_ids = {tt.tag_id for tt in task.tags} if task.tags else set()
         tag_names = []
         for tt in task.tags:
             if tt.tag:
@@ -447,10 +504,28 @@ def _manage_task_tags(service: TaskService) -> None:
             style=prompt_style,
         ).ask()
         if selected:
-            for s in selected:
-                tag_id = s.split("(")[-1].rstrip(")")
-                service.remove_tag_from_task(task.id, tag_id)
-            print_success("Tags removed.")
+            remove_tag_ids = {s.split("(")[-1].rstrip(")") for s in selected}
+            remaining_tag_ids = current_tag_ids - remove_tag_ids
+            tags = [TagSchema(name=t.name, color=t.color) for t in all_tags if t.id in remaining_tag_ids]
+
+            merged = task_to_payload(task)
+            schema_fields = {
+                "title", "description", "status", "priority", "start_date", "end_date",
+                "start_time", "end_time", "recurrence_frequency", "recurrence_interval",
+                "parent_id",
+            }
+            schema_data = {k: v for k, v in merged.items() if k in schema_fields}
+            schema_data["tags"] = tags if tags else None
+
+            try:
+                schema = TaskSchema(**schema_data)
+                result = service.update_task(task.id, schema)
+                if result:
+                    print_success("Tags removed.")
+                else:
+                    print_error("Failed to update task tags.")
+            except (ValueError, ValidationError) as e:
+                print_error(str(e))
 
 
 def _delete_task(service: TaskService) -> None:
@@ -475,7 +550,7 @@ def _delete_task(service: TaskService) -> None:
 # ── Prompt helpers ─────────────────────────────────────────────────────
 
 
-def _prompt_tags(current_tags=None) -> list[str]:
+def _prompt_tags(current_tags=None) -> list[TagSchema]:
     """
     Prompt to select existing tags or create new ones inline.
 
@@ -483,10 +558,10 @@ def _prompt_tags(current_tags=None) -> list[str]:
         current_tags: list of TaskTag associations (with .tag) for pre-selection during edit.
 
     Returns:
-        List of tag IDs to assign.
+        List of TagSchema objects to assign.
     """
     tag_service = TagService()
-    tag_ids = []
+    tag_schemas: list[TagSchema] = []
 
     while True:
         tags = tag_service.list_tags()
@@ -523,11 +598,12 @@ def _prompt_tags(current_tags=None) -> list[str]:
                 style=prompt_style,
             ).ask()
             if selected:
-                tag_ids = [
-                    t.id for t in tags if f"{t.name} ({t.id})" in selected
+                tag_schemas = [
+                    TagSchema(name=t.name, color=t.color)
+                    for t in tags if f"{t.name} ({t.id})" in selected
                 ]
             else:
-                tag_ids = []
+                tag_schemas = []
             break
 
         if "Create a new tag" in action:
@@ -548,22 +624,23 @@ def _prompt_tags(current_tags=None) -> list[str]:
             if not color:
                 color = "#6B7280"
 
-            new_tag = tag_service.create_tag({"name": name, "color": color})
+            tag_schema = TagSchema(name=name, color=color)
+            new_tag = tag_service.create_tag(tag_schema)
             if new_tag:
                 print_success(f"Tag created: {new_tag.name} ({new_tag.id})")
-                tag_ids.append(new_tag.id)
+                tag_schemas.append(tag_schema)
             else:
                 print_warning(f"Could not create tag '{name}' (may already exist).")
                 # Try to find existing by name and use it
                 existing = tag_service.get_tag_by_name(name.strip())
                 if existing:
-                    tag_ids.append(existing.id)
+                    tag_schemas.append(TagSchema(name=existing.name, color=existing.color))
                     print_success(f"Using existing tag: {existing.name} ({existing.id})")
 
             # Ask if they want to add more
             continue
 
-    return tag_ids
+    return tag_schemas
 
 
 def _prompt_times(default_start=None, default_end=None):

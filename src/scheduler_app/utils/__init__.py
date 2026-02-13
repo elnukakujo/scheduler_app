@@ -21,6 +21,10 @@ from .helpers import (
     weekday_nums_to_names,
     validate_hex_color,
     truncate,
+    task_to_payload,
+    apply_task_defaults,
+    normalize_recurrence_days,
+    validate_task_payload,
     WEEKDAY_NAMES,
     WEEKDAY_FULL,
 )
@@ -46,6 +50,10 @@ __all__ = [
     "weekday_nums_to_names",
     "validate_hex_color",
     "truncate",
+    "task_to_payload",
+    "apply_task_defaults",
+    "normalize_recurrence_days",
+    "validate_task_payload",
     "WEEKDAY_NAMES",
     "WEEKDAY_FULL",
 ]

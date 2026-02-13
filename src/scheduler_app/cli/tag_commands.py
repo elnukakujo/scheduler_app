@@ -2,7 +2,8 @@
 
 import questionary
 from questionary import Style
-from ..services.tag_service import TagService
+from ..services.tag import TagService
+from ..schemas import TagSchema
 from ..utils.display import (
     display_tags_table,
     print_success,
@@ -29,29 +30,32 @@ def tag_menu() -> None:
     tag_service = TagService()
 
     while True:
-        print_header("Tag Management")
-        action = questionary.select(
-            "What would you like to do?",
-            choices=[
-                "🏷️   List tags",
-                "➕  Create tag",
-                "✏️   Edit tag",
-                "🗑️   Delete tag",
-                "⬅️   Back to main menu",
-            ],
-            style=prompt_style,
-        ).ask()
+        try:
+            print_header("Tag Management")
+            action = questionary.select(
+                "What would you like to do?",
+                choices=[
+                    "🏷️   List tags",
+                    "➕  Create tag",
+                    "✏️   Edit tag",
+                    "🗑️   Delete tag",
+                    "⬅️   Back to main menu",
+                ],
+                style=prompt_style,
+            ).ask()
 
-        if action is None or "Back" in action:
+            if action is None or "Back" in action:
+                break
+            elif "List" in action:
+                _list_tags(tag_service)
+            elif "Create" in action:
+                _create_tag(tag_service)
+            elif "Edit" in action:
+                _edit_tag(tag_service)
+            elif "Delete" in action:
+                _delete_tag(tag_service)
+        except KeyboardInterrupt:
             break
-        elif "List" in action:
-            _list_tags(tag_service)
-        elif "Create" in action:
-            _create_tag(tag_service)
-        elif "Edit" in action:
-            _edit_tag(tag_service)
-        elif "Delete" in action:
-            _delete_tag(tag_service)
 
 
 def _list_tags(service: TagService) -> None:
@@ -79,7 +83,7 @@ def _create_tag(service: TagService) -> None:
     if color is None:
         return
 
-    tag = service.create_tag({"name": name, "color": color})
+    tag = service.create_tag(TagSchema(name=name, color=color))
     if tag:
         print_success(f"Tag created: {tag.name} ({tag.id})")
     else:
@@ -117,13 +121,13 @@ def _edit_tag(service: TagService) -> None:
             style=prompt_style,
         ).ask()
 
-    updates = {}
+    tag_data = {"name": tag.name, "color": tag.color}
     if name is not None:
-        updates["name"] = name
+        tag_data["name"] = name
     if color is not None:
-        updates["color"] = color
+        tag_data["color"] = color
 
-    updated = service.update_tag(tag.id, updates)
+    updated = service.update_tag(tag.id, TagSchema(**tag_data))
     if updated:
         print_success(f"Tag updated: {updated.name}")
     else:
@@ -171,4 +175,4 @@ def _select_tag(service: TagService, prompt: str = "Select a tag:"):
         return None
 
     tag_id = selected.split("(")[-1].rstrip(")")
-    return service.get_tag(tag_id)
+    return service.get_tag_by_id(tag_id)

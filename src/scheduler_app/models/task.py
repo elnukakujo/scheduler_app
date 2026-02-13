@@ -35,10 +35,10 @@ class Task(BaseModel):
     priority = Column(Enum(PriorityLevel), default=PriorityLevel.MEDIUM)
     
     # Scheduling - When this task happens
-    start_date = Column(Date, default=date.today(), nullable=False)                           # First occurrence
-    end_date = Column(Date, default=date.today() + timedelta(days=30), nullable=False)        # Last occurrence / deadline
-    start_time = Column(Time, nullable=True)     # Time of day (09:00)
-    end_time = Column(Time, nullable=True)       # End time (09:30)
+    start_date = Column(Date, nullable=True)        # First occurrence
+    end_date = Column(Date, nullable=True)          # Last occurrence / deadline
+    start_time = Column(Time, nullable=True)        # Time of day (09:00)
+    end_time = Column(Time, nullable=True)          # End time (09:30)
     
     # Recurrence
     recurrence_frequency = Column(Enum(RecurrenceFrequency), default=RecurrenceFrequency.NONE)

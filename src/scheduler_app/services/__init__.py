@@ -1,6 +1,6 @@
-from .task_service import TaskService
-from .tag_service import TagService
-from .event_service import EventService
+from .task import TaskService
+from .tag import TagService
+from .event import EventService
 
 __all__ = [
     "TaskService",

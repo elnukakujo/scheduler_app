@@ -27,26 +27,32 @@ def run_app() -> None:
     init_database()
 
     while True:
-        print_header("📅 Scheduler App")
-        action = questionary.select(
-            "Main Menu — choose a section:",
-            choices=[
-                "📋  Tasks",
-                "📅  Agenda",
-                "🏷️   Tags",
-                "🚪  Exit",
-            ],
-            style=prompt_style,
-        ).ask()
+        try:
+            print_header("📅 Scheduler App")
+            action = questionary.select(
+                "Main Menu — choose a section:",
+                choices=[
+                    "📋  Tasks",
+                    "📅  Agenda",
+                    "🏷️   Tags",
+                    "🚪  Exit",
+                ],
+                style=prompt_style,
+            ).ask()
 
-        if action is None or "Exit" in action:
+            if action is None or "Exit" in action:
+                console.print()
+                print_info("Goodbye! 👋")
+                console.print()
+                break
+            elif "Tasks" in action:
+                task_menu()
+            elif "Agenda" in action:
+                agenda_menu()
+            elif "Tags" in action:
+                tag_menu()
+        except KeyboardInterrupt:
             console.print()
             print_info("Goodbye! 👋")
             console.print()
             break
-        elif "Tasks" in action:
-            task_menu()
-        elif "Agenda" in action:
-            agenda_menu()
-        elif "Tags" in action:
-            tag_menu()
